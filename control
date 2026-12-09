@@ -1,0 +1,9 @@
+Package: com.example.geminitranslate
+Name: GeminiTranslate
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Translate app UI with Gemini API
+Maintainer: me
+Author: me
+Section: Tweaks
+Depends: mobilesubstrate
