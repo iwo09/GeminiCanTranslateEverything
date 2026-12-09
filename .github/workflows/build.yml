@@ -16,6 +16,12 @@ jobs:
       - name: Build
         run: make clean package FINALPACKAGE=1
 
+      - name: Verify no Substrate dependency
+        run: |
+          f=$(find .theos -name GeminiTranslate.dylib | head -1)
+          otool -L "$f"
+          if otool -L "$f" | grep -qi substrate; then echo "Substrate still linked"; exit 1; fi
+
       - name: Collect dylib
         run: |
           mkdir -p out
