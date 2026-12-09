@@ -10,24 +10,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Theos
-        uses: Randomblock1/theos-action@v1
-
-      - name: Build
-        run: make clean package FINALPACKAGE=1
+      - name: Build dylib
+        run: |
+          mkdir -p out
+          xcrun --sdk iphoneos clang -dynamiclib -arch arm64 \
+            -miphoneos-version-min=14.0 -fobjc-arc -Os \
+            -framework UIKit -framework Foundation \
+            -install_name @rpath/GeminiTranslate.dylib \
+            Tweak.m -o out/GeminiTranslate.dylib
+          codesign -f -s - out/GeminiTranslate.dylib
+          otool -L out/GeminiTranslate.dylib
 
       - name: Verify no Substrate dependency
         run: |
-          f=$(find .theos -name GeminiTranslate.dylib | head -1)
-          otool -L "$f"
-          if otool -L "$f" | grep -qi substrate; then echo "Substrate still linked"; exit 1; fi
-
-      - name: Collect dylib
-        run: |
-          mkdir -p out
-          find .theos -name "GeminiTranslate.dylib" -exec cp {} out/ \;
-          cp packages/*.deb out/ 2>/dev/null || true
-          ls -la out
+          if otool -L out/GeminiTranslate.dylib | grep -qi substrate; then
+            echo "Substrate still linked"; exit 1
+          fi
 
       - name: Upload
         uses: actions/upload-artifact@v4
