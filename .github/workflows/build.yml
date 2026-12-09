@@ -16,10 +16,16 @@ jobs:
       - name: Build
         run: make clean package FINALPACKAGE=1
 
+      - name: Collect dylib
+        run: |
+          mkdir -p out
+          find .theos -name "GeminiTranslate.dylib" -exec cp {} out/ \;
+          cp packages/*.deb out/ 2>/dev/null || true
+          ls -la out
+
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: GeminiTranslate
-          path: |
-            .theos/obj/GeminiTranslate.dylib
-            packages/*.deb
+          path: out/
+          if-no-files-found: error
