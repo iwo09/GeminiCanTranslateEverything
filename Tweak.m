@@ -30,6 +30,16 @@ static void GTReloadExclude(void) {
     gExclude = set;
 }
 
+static NSString *const kSnapLock = @"GT_SnapLock";
+static NSDictionary<NSString *, NSString *> *gSnap;
+static NSSet<NSString *> *gSnapValues;
+
+static void GTPublishSnapshot(void) {
+    NSDictionary *c = [gCache copy];
+    NSSet *v = [NSSet setWithArray:c.allValues];
+    @synchronized (kSnapLock) { gSnap = c; gSnapValues = v; }
+}
+
 // 콘텐츠 목록(포스터 카드 등) 안에 있는 글자인지 확인
 static BOOL GTInContent(id target) {
     if (![target isKindOfClass:UIView.class] || [PREFS boolForKey:kCells]) return NO;
@@ -150,6 +160,7 @@ static void GTFlush(void) {
                 for (id o in [gPending[orig] allObjects]) GTApply(o, orig, tr);
                 [gPending removeObjectForKey:orig];
             }
+            GTPublishSnapshot();
             [gCache writeToFile:GTCachePath() atomically:YES];
             if (gPending.count) GTSchedule();
         });
@@ -177,8 +188,423 @@ static NSString *GTTranslate(NSString *text, id target) {
     if ([text hasPrefix:@"http"]) return text;
     NSHashTable *t = gPending[text];
     if (!t) { t = [NSHashTable weakObjectsHashTable]; gPending[text] = t; }
-    [t addObject:target];
+    if (target) [t addObject:target];
     GTSchedule();
+    return text;
+}
+
+static NSString *const kSeed[] = {
+    @"Best match",
+    @"New Episode",
+    @"Coming Soon",
+    @"Recently Added",
+    @"Not seen",
+    @"Your files",
+    @"Watch your Wrapped",
+    @"Popular with Kids",
+    @"Animated Adventures",
+    @"Family Film Night",
+    @"Classics for Kids",
+    @"Only on StreamFlix",
+    @"Blockbuster Films",
+    @"Action & Adventure",
+    @"Sci-Fi & Fantasy",
+    @"Bingeworthy Series",
+    @"Today's Top Picks for You",
+    @"Top 10 Series in the UK Today",
+    @"New on StreamFlix",
+    @"Top 10 Films in the UK Today",
+    @"Perfect Popcorn Films",
+    @"Hooked from the First Episode",
+    @"Supernatural Series",
+    @"Hollywood Action Films",
+    @"Criminal Investigation Drama Series",
+    @"Korean TV Dramas",
+    @"Everyone's Watching",
+    @"Spanish (Latin America)",
+    @"Turn on autoplay for the next episode",
+    @"Turn off autoplay for the next episode",
+    @"Turn on autoplaying previews",
+    @"Turn off autoplaying previews",
+    @"Skip intros automatically",
+    @"Stop skipping intros",
+    @"Skip recaps automatically",
+    @"Stop skipping recaps",
+    @"Skip credits to the next episode",
+    @"Stop skipping credits",
+    @"Turn on dialogue boost",
+    @"Turn off dialogue boost",
+    @"Blur unwatched episodes",
+    @"Stop blurring unwatched episodes",
+    @"Start anime in the English dub",
+    @"Start anime in Japanese with subtitles",
+    @"That doesn't look like a .zip file.",
+    @"Matches & Events",
+    @"Recently Watched",
+    @"Today's Schedule",
+    @"Popular Channels",
+    @"Highest quality, uses the most data",
+    @"Adjusts to your connection",
+    @"Portuguese (Brazil)",
+    @"The film you asked about is now on StreamFlix. Watch it now.",
+    @"The series you asked about is now on StreamFlix. Start watching.",
+    @"Hasn't joined yet",
+    @"You've all finished it together",
+    @"Can't reach StreamFlix right now. Check your connection and try again.",
+    @"Something went wrong. Please try again.",
+    @"This trailer isn't available right now.",
+    @"Can't load sign in",
+    @"You're signed in",
+    @"Allow camera access to scan",
+    @"Sign in on a TV or computer",
+    @"Unlimited films, series and more",
+    @"Watch anywhere. Free for everyone with an invite.",
+    @"Download and watch offline",
+    @"Always have something to watch offline.",
+    @"Watch with friends",
+    @"Start a watch party and stay perfectly in sync.",
+    @"Play games together",
+    @"Contradictory frame constraints specified.",
+    @"Removed from My List",
+    @"Added to My List",
+    @"Couldn't load Clips",
+    @"Reminder removed",
+    @"We'll remind you when it's out",
+    @"Couldn't load this title. Pull down to close and try again.",
+    @"No trailers available.",
+    @"We'll tell you when new episodes drop",
+    @"We'll tell you when it's on StreamFlix",
+    @"Preparing download",
+    @"Post-credits scene",
+    @"Mid-credits scene",
+    @"More Like This",
+    @"Trailers & More",
+    @"Nothing to download from this copy. Try another.",
+    @"Best the stream offers, up to Full HD",
+    @"Movies and series that you download appear here.",
+    @"Find Something to Download",
+    @"Trying the download again",
+    @"That download went missing, so it's downloading again.",
+    @"Add series and films to your list so you can easily find them later.",
+    @"Looking for devices nearby",
+    @"Still can't reach StreamFlix",
+    @"Only your downloads are available.",
+    @"Couldn't connect that account. Please try again.",
+    @"Link my own Febbox instead",
+    @"Couldn't set that up. Please try again.",
+    @"Add my account to the pool",
+    @"Couldn't update your account. Please try again.",
+    @"Paste a token instead",
+    @"Hide manual entry",
+    @"Sign in to Febbox",
+    @"Connect your Febbox account",
+    @"Link another Febbox account",
+    @"Join the shared Febbox pool",
+    @"What Should I Watch?",
+    @"What do you want to watch?",
+    @"What do you want to ask Flixy?",
+    @"Play on StreamFlix",
+    @"Trying another source",
+    @"That was your last message for now.",
+    @"Ask Flixy anything",
+    @"Pick a film for tonight",
+    @"Something like what I'm watching",
+    @"What's live right now?",
+    @"Nothing will play",
+    @"Turn on English subtitles",
+    @"Make the subtitles bigger",
+    @"It keeps buffering",
+    @"Sleep timer for 30 minutes",
+    @"Watching Together",
+    @"Stats & Passport",
+    @"Flixy is thinking",
+    @"Couldn't do that. Try again later.",
+    @"That's not on right now.",
+    @"Remove from My List",
+    @"Couldn't open that file.",
+    @"Nothing to import in that file.",
+    @"Waiting for you to approve",
+    @"Sign in with a code",
+    @"The Trakt code expired. Try again.",
+    @"Trakt access was declined.",
+    @"The TV guide isn",
+    @"No guide for the channels yet.",
+    @"Previous channel",
+    @"Switch feeds automatically",
+    @"Stays on this feed and reloads it",
+    @"Moves to another feed when this one stalls",
+    @"This isn",
+    @"Trying again every minute.",
+    @"Pick something else from Live.",
+    @"Nothing on here right now. Check back soon.",
+    @"Live TV isn",
+    @"Search matches, teams, channels",
+    @"New email address",
+    @"Scan to sign in on a TV or computer",
+    @"Continue Watching",
+    @"Series & Films You've Liked",
+    @"Delete all downloads?",
+    @"Reset to Defaults",
+    @"Used by StreamFlix",
+    @"Delete All Downloads",
+    @"Subtitles on by default",
+    @"Switch live feeds automatically",
+    @"You'll stream on your own accounts instead.",
+    @"Manage account on the web",
+    @"Watching on your inviter's Febbox",
+    @"Link my own account",
+    @"Your own Febbox accounts",
+    @"Add to shared pool",
+    @"Add another account",
+    @"You haven't linked a Febbox account of your own.",
+    @"Join a Watch Party",
+    @"Sign out of StreamFlix?",
+    @"Enter the 6-character code from the invite.",
+    @"Party code or link",
+    @"That isn't a valid party code.",
+    @"That party has ended or the code is wrong.",
+    @"It'll leave StreamFlix and the shared pool.",
+    @"Top 10 Series",
+    @"Top 10 Films",
+    @"New & coming soon",
+    @"A series you follow",
+    @"A title you asked about",
+    @"Import your history",
+    @"Bring your ratings and watch history from Trakt, Letterboxd or IMDb.",
+    @"Swipe through titles",
+    @"Faces you keep picking",
+    @"What you're into",
+    @"Just getting started",
+    @"Getting to know you",
+    @"Pretty good read",
+    @"That's the deck for now.",
+    @"See your taste profile",
+    @"Sign in faster with a passkey",
+    @"Next time, just use Face ID. No codes to type.",
+    @"No cast details for this one.",
+    @"Say something",
+    @"Only I can control",
+    @"Guests watch along without pausing or skipping.",
+    @"Share invite link",
+    @"Start a Watch Party",
+    @"This download can't be played. Delete it and download it again.",
+    @"No playable sources found",
+    @"Subtitles synced to the audio",
+    @"Subtitles already in sync",
+    @"This video can't be played right now. Please try again later.",
+    @"Video wouldn't play",
+    @"Pausing at the end",
+    @"Pausing at the end of this episode",
+    @"No subtitles for this one yet",
+    @"Subtitles on until you catch up",
+    @"That isn't a subtitle file we can read (SRT, VTT or ASS)",
+    @"Still off? Nudge them. Remembered for this title.",
+    @"Off. Subtitles play as they came.",
+    @"Not available for this video.",
+    @"Matched to the audio",
+    @"Matched to the audio. These were already in sync.",
+    @"Listening to the audio",
+    @"Checking the audio",
+    @"Turns on when you pick subtitles.",
+    @"Fades out, pauses and saves your spot.",
+    @"Clear of the Dynamic Island",
+    @"Scales wide video to fit beside the island or notch",
+    @"Quieter bangs, clearer voices",
+    @"What did they say?",
+    @"Content heads-up",
+    @"Warnings from DoesTheDogDie, and a skip before sensitive scenes",
+    @"Report a Problem",
+    @"Thanks for letting us know",
+    @"Looking for subtitles",
+    @"Add a subtitle file",
+    @"The watch party has ended",
+    @"Audio & Subtitles",
+    @"Play on another screen",
+    @"Picture is blurry",
+    @"Video is freezing or buffering",
+    @"Video won't play",
+    @"Sound is out of sync",
+    @"Subtitles are out of sync",
+    @"Subtitles are missing",
+    @"Paused by sleep timer",
+    @"Tap to keep watching",
+    @"Stay for the credits",
+    @"That font file couldn't be used. Try a .ttf or .otf",
+    @"Add your own subtitle files",
+    @"A dark box behind the words, easiest to read on bright scenes",
+    @"Use your own font file",
+    @"Use a different font file",
+    @"The quick brown fox jumps over the lazy dog.",
+    @"Couldn't reach the audio",
+    @"Couldn't match these subtitles to the audio",
+    @"Not enough speech to match",
+    @"Auto-sync isn't available for this language yet",
+    @"Delete this profile?",
+    @"This profile's history, ratings and My List will be gone for good.",
+    @"Share with friends",
+    @"Friends see what you like and are watching.",
+    @"Japanese with subtitles",
+    @"How anime starts playing. You can still switch language in the player.",
+    @"Jump past opening titles automatically.",
+    @"Go straight to the next episode when the credits start.",
+    @"Quieter bangs, clearer voices (where the video allows it).",
+    @"Only see titles for children.",
+    @"Autoplay next episode",
+    @"Play the next episode automatically on all devices.",
+    @"Autoplay previews",
+    @"Play previews while browsing.",
+    @"Lock this profile",
+    @"Change or remove PIN",
+    @"Type the current PIN, then tap Remove Lock.",
+    @"That PIN isn't right.",
+    @"Choose your profile",
+    @"Profile Lock is ON",
+    @"Profile Lock is on.",
+    @"Enter your PIN to access this profile.",
+    @"Results show on the TV as you type.",
+    @"Search on the TV",
+    @"Close the keyboard",
+    @"Rename this screen",
+    @"Titles, people, genres",
+    @"Watch here instead",
+    @"Use this phone as the remote",
+    @"Where do you want to watch?",
+    @"Sign in a TV or computer",
+    @"Scan the QR code on its sign-in page",
+    @"Watch on this phone",
+    @"Looking for TVs and computers",
+    @"Choose where StreamFlix plays",
+    @"Use phone as remote?",
+    @"Couldn't rename it",
+    @"Check your connection and try again.",
+    @"StreamFlix screens",
+    @"Voice search isn't available right now.",
+    @"Couldn't use the microphone.",
+    @"Recommended series & films",
+    @"Oh darn. We don't have that.",
+    @"Try searching for another film, series, actor or genre.",
+    @"Search series, films, games",
+    @"Add a friend by their @handle, then come back to Blend.",
+    @"Blend with a friend",
+    @"Couldn't make that Blend.",
+    @"Keeps their activity private",
+    @"This Blend was removed, or you're no longer friends.",
+    @"Friends are watching",
+    @"Find people by @handle or name",
+    @"Something went wrong.",
+    @"Couldn't send that request.",
+    @"Friend request sent to @",
+    @"You're now friends with @",
+    @"Friends can find you by this handle or your profile name.",
+    @"Add me on StreamFlix: @",
+    @"No one found. Try their exact @handle.",
+    @"No friends yet. Search above to add someone.",
+    @"Share your Febbox",
+    @"The invite ladder",
+    @"Link a working Febbox account of your own first.",
+    @"Let people I invite watch on my Febbox",
+    @"Bring your people into the club",
+    @"Join me on StreamFlix",
+    @"Share your invite link",
+    @"Invite link copied",
+    @"Your idea, in a line",
+    @"Show two subtitle languages at once",
+    @"Tell us more (optional)",
+    @"What happened, and how can we see it?",
+    @"Subtitles drift out of sync",
+    @"Vote on ideas from other members",
+    @"Thanks! Your idea is up for votes.",
+    @"Thanks! We'll look into it.",
+    @"Ideas go on the public board, where other members can vote for them.",
+    @"You nudged them recently.",
+    @"Watching together",
+    @"Open a series and tap Together to pick a friend.",
+    @"Who with? (up to 3)",
+    @"Leave the shared watch?",
+    @"Episodes won't be locked for you any more.",
+    @"You nudged them recently",
+    @"Couldn't load your stats. Try again in a moment.",
+    @"Show on my profile",
+    @"Friends see your stats and passport on your profile.",
+    @"Finish What You Started",
+    @"Stamping your passport",
+    @"Nothing watched yet. Your stats fill in as you watch.",
+    @"Favourite genres",
+    @"Everyone on StreamFlix",
+    @"Most watched this week",
+    @"Updated every hour.",
+    @"Video is members only",
+    @"Video is private",
+    @"Can't extract video from livestream",
+    @"Video age restricted",
+    @"Video unavailable",
+    @"Failed to encode output as UTF-8",
+    @"Failed to convert JavaScript result to string",
+    @"JavaScript evaluation failed",
+    @"Failed to create JavaScript context",
+    @"Fatal error",
+    @"Down-casted Array element failed to match the target type",
+    @"NSArray element failed to match the Swift Array Element type",
+    @"Video is a live stream",
+    @"This is a private video",
+    @"This video is private",
+    @"Join this channel to get access to members-only content",
+    @"War & Politics",
+    @"Download failed",
+    @"Spanish (Spain)",
+    @"Google Chrome",
+    @"Sports Channels",
+    @"My StreamFlix",
+    @"My List",
+    @"New & Hot",
+    @"Nearby Devices",
+    @"App Settings",
+    @"Import History",
+    @"Invite Friends",
+    @"Send Feedback",
+    @"No sound",
+    @"Wrong language",
+    @"Wrong subtitles",
+    @"English dub",
+    @"Skip intros",
+    @"Skip recaps",
+    @"Skip credits",
+    @"Dialogue boost",
+    @"Under review",
+    @"In progress",
+    @"Not planned",
+    @"X ih"
+};
+
+// 메인 스레드 전용: 번역 대기열에 추가 (대상 뷰 없음)
+static void GTEnqueue(NSString *text) {
+    if (gCache[text] || gPending[text] || [gSent containsObject:text]) return;
+    if (gBackoffUntil && [gBackoffUntil timeIntervalSinceNow] > 0) return;
+    gPending[text] = [NSHashTable weakObjectsHashTable];
+    GTSchedule();
+}
+
+// 앱에 들어 있는 UI 문구 후보를 미리 한꺼번에 번역
+static void GTSeed(void) {
+    if (!GTEnabled()) return;
+    for (NSUInteger i = 0; i < sizeof(kSeed) / sizeof(kSeed[0]); i++) GTEnqueue(kSeed[i]);
+}
+
+// 어느 스레드에서든 호출됨 (SwiftUI Text 등이 번들 문자열 조회를 거칠 때)
+static NSString *GTBundleTranslate(NSString *text) {
+    if (!text.length || text.length > 400 || !GTEnabled()) return text;
+    static NSCharacterSet *ascii; static dispatch_once_t once;
+    dispatch_once(&once, ^{ ascii = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"]; });
+    if ([text rangeOfCharacterFromSet:ascii].location == NSNotFound) return text;
+    if ([text rangeOfString:@"_"].location != NSNotFound || [text rangeOfString:@"://"].location != NSNotFound) return text;
+    if ([text rangeOfString:@" "].location == NSNotFound &&
+        [NSCharacterSet.lowercaseLetterCharacterSet characterIsMember:[text characterAtIndex:0]]) return text; // 식별자로 보이는 것
+    if ([gExclude containsObject:text.lowercaseString]) return text;
+    NSString *hit; BOOL isValue;
+    @synchronized (kSnapLock) { hit = gSnap[text]; isValue = [gSnapValues containsObject:text]; }
+    if (hit) return hit;
+    if (isValue) return text;
+    dispatch_async(dispatch_get_main_queue(), ^{ GTEnqueue(text); });
     return text;
 }
 
@@ -238,7 +664,7 @@ static NSString *GTTranslate(NSString *text, id target) {
         if (!l.length) l = @"Korean";
         if (!m.length) m = @"gemini-2.5-flash";
         if (![l isEqualToString:([PREFS stringForKey:kLang] ?: @"Korean")]) {
-            [gCache removeAllObjects]; [gValues removeAllObjects];
+            [gCache removeAllObjects]; [gValues removeAllObjects]; GTPublishSnapshot();
             [[NSFileManager defaultManager] removeItemAtPath:GTCachePath() error:nil];
         }
         [PREFS setObject:k forKey:kKey];
@@ -247,6 +673,7 @@ static NSString *GTTranslate(NSString *text, id target) {
         [PREFS setObject:a.textFields[3].text forKey:kExclude];
         GTReloadExclude();
         [PREFS setBool:NO forKey:kOff];
+        dispatch_async(dispatch_get_main_queue(), ^{ GTSeed(); });
         gBackoffUntil = nil; gLastError = nil;
     }]];
     BOOL off = [PREFS boolForKey:kOff];
@@ -257,7 +684,7 @@ static NSString *GTTranslate(NSString *text, id target) {
         [PREFS setBool:!cellsOn forKey:kCells];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"캐시 삭제" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
-        [gCache removeAllObjects]; [gValues removeAllObjects];
+        [gCache removeAllObjects]; [gValues removeAllObjects]; GTPublishSnapshot();
         [[NSFileManager defaultManager] removeItemAtPath:GTCachePath() error:nil];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
@@ -305,6 +732,18 @@ static void new_becomeKey(UIWindow *self, SEL _cmd) {
     }
 }
 
+static NSString *(*orig_lsfk)(NSBundle *, SEL, NSString *, NSString *, NSString *);
+static NSString *new_lsfk(NSBundle *self, SEL _cmd, NSString *key, NSString *value, NSString *table) {
+    NSString *r = orig_lsfk(self, _cmd, key, value, table);
+    return (self == NSBundle.mainBundle) ? GTBundleTranslate(r) : r;
+}
+
+static NSString *(*orig_lsfk2)(NSBundle *, SEL, NSString *, NSString *, NSString *, id);
+static NSString *new_lsfk2(NSBundle *self, SEL _cmd, NSString *key, NSString *value, NSString *table, id loc) {
+    NSString *r = orig_lsfk2(self, _cmd, key, value, table, loc);
+    return (self == NSBundle.mainBundle) ? GTBundleTranslate(r) : r;
+}
+
 static void GTSwizzle(Class c, SEL sel, IMP imp, IMP *orig) {
     Method m = class_getInstanceMethod(c, sel);
     if (m) *orig = method_setImplementation(m, imp);
@@ -314,11 +753,15 @@ __attribute__((constructor)) static void GTInit(void) {
     GTSwizzle(UILabel.class, @selector(setText:), (IMP)new_setText, (IMP *)&orig_setText);
     GTSwizzle(UILabel.class, @selector(setAttributedText:), (IMP)new_setAttr, (IMP *)&orig_setAttr);
     GTSwizzle(UIButton.class, @selector(setTitle:forState:), (IMP)new_setTitle, (IMP *)&orig_setTitle);
+    GTSwizzle(NSBundle.class, @selector(localizedStringForKey:value:table:), (IMP)new_lsfk, (IMP *)&orig_lsfk);
+    GTSwizzle(NSBundle.class, NSSelectorFromString(@"localizedStringForKey:value:table:localizations:"), (IMP)new_lsfk2, (IMP *)&orig_lsfk2);
     GTSwizzle(UIWindow.class, @selector(becomeKeyWindow), (IMP)new_becomeKey, (IMP *)&orig_becomeKey);
 
     gCache = [NSMutableDictionary dictionaryWithContentsOfFile:GTCachePath()] ?: [NSMutableDictionary new];
     gValues = [NSMutableSet setWithArray:gCache.allValues];
     GTReloadExclude();
+    GTPublishSnapshot();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ GTSeed(); });
     gPending = [NSMutableDictionary new];
     gSent = [NSMutableSet new];
 
