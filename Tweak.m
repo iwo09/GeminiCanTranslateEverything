@@ -100,12 +100,15 @@ static void GTApply(id o, NSString *orig, NSString *tr) {
 
 static void GTSchedule(void);
 
+static NSMutableDictionary<NSString *, NSNumber *> *gTries;
+static int gLookups;
+
 static void GTFlush(void) {
     NSMutableArray<NSString *> *batch = [NSMutableArray array];
     for (NSString *k in gPending) {
         if ([gSent containsObject:k]) continue;
         [batch addObject:k];
-        if (batch.count >= 40) break;
+        if (batch.count >= 100) break;
     }
     if (!batch.count) return;
     [gSent addObjectsFromArray:batch];
@@ -114,18 +117,21 @@ static void GTFlush(void) {
     NSString *lang = [PREFS stringForKey:kLang] ?: @"Korean";
     NSString *model = [PREFS stringForKey:kModel] ?: @"gemini-2.5-flash";
 
-    NSData *arr = [NSJSONSerialization dataWithJSONObject:batch options:0 error:nil];
-    NSString *arrStr = [[NSString alloc] initWithData:arr encoding:NSUTF8StringEncoding];
+    // 번호 -> 원문 형태로 보내서, 응답에서 일부가 빠져도 순서가 어긋나지 않게 함
+    NSMutableDictionary *input = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < batch.count; i++) input[@(i).stringValue] = batch[i];
+    NSData *inData = [NSJSONSerialization dataWithJSONObject:input options:0 error:nil];
+    NSString *inStr = [[NSString alloc] initWithData:inData encoding:NSUTF8StringEncoding];
     NSString *prompt = [NSString stringWithFormat:
-        @"Translate each UI string in the JSON array below into %@. "
-        @"Keep placeholders (%%@, %%d, {0}, $1), emoji, numbers, URLs and brand/proper names unchanged. "
-        @"Return ONLY a JSON array of strings with exactly the same length and order.\n%@", lang, arrStr];
+        @"Translate every value of the JSON object below (short app UI strings) into %@. "
+        @"Keep placeholders (%%@, %%d, %%lld, {0}, $1), emoji, numbers, URLs and brand/proper names unchanged. "
+        @"Return ONLY a JSON object with exactly the same keys, each mapped to its translation.\n%@", lang, inStr];
 
     NSString *urlStr = [NSString stringWithFormat:@"https://generativelanguage.googleapis.com/v1beta/models/%@:generateContent",
                         [model stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet]];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
     req.HTTPMethod = @"POST";
-    req.timeoutInterval = 30;
+    req.timeoutInterval = 60;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [req setValue:key forHTTPHeaderField:@"x-goog-api-key"];
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{
@@ -136,6 +142,9 @@ static void GTFlush(void) {
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [gSent minusSet:[NSSet setWithArray:batch]];
+
+            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            NSString *raw = data ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"") : @"";
             id j = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
             NSString *txt = nil;
             NSString *errMsg = err.localizedDescription;
@@ -143,43 +152,62 @@ static void GTFlush(void) {
                 txt = j[@"candidates"][0][@"content"][@"parts"][0][@"text"];
                 if (j[@"error"][@"message"]) errMsg = j[@"error"][@"message"];
             }
-            id res = txt ? [NSJSONSerialization JSONObjectWithData:[txt dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
 
-            if (![res isKindOfClass:NSArray.class] || [(NSArray *)res count] != batch.count) {
-                gLastError = errMsg ?: @"응답 형식 오류";
-                NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-                NSString *low = errMsg.lowercaseString ?: @"";
-                BOOL transient = (code == 429 || code == 500 || code == 503 || code == 504 || err != nil ||
-                                  [low containsString:@"demand"] || [low containsString:@"overload"] || [low containsString:@"quota"]);
-                if (transient) {
-                    // 서버 과부하/한도 초과: 대기열은 그대로 두고 간격을 늘려가며 재시도
-                    gFails++;
-                    NSTimeInterval wait = MIN(8.0 * (1 << MIN(gFails - 1, 4)), 120.0);
-                    gBackoffUntil = [NSDate dateWithTimeIntervalSinceNow:wait];
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        gBackoffUntil = nil;
-                        if (gPending.count) GTSchedule();
-                    });
-                } else {
-                    gBackoffUntil = [NSDate dateWithTimeIntervalSinceNow:30];
-                    for (NSString *k in batch) [gPending removeObjectForKey:k];
-                }
+            void (^backoff)(NSTimeInterval) = ^(NSTimeInterval wait) {
+                gBackoffUntil = [NSDate dateWithTimeIntervalSinceNow:wait];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    gBackoffUntil = nil;
+                    if (gPending.count) GTSchedule();
+                });
+            };
+
+            // 1) 서버 과부하 / 한도 초과: 대기열 유지, 간격을 늘려 재시도 (하루 한도면 1시간 쉼)
+            if (code == 429 || code == 500 || code == 503 || code == 504 || err != nil) {
+                gLastError = errMsg ?: [NSString stringWithFormat:@"HTTP %ld", (long)code];
+                gFails++;
+                NSString *lowRaw = raw.lowercaseString;
+                BOOL daily = [lowRaw containsString:@"perday"] || [lowRaw containsString:@"per day"];
+                backoff(daily ? 3600.0 : MIN(8.0 * (1 << MIN(gFails - 1, 4)), 120.0));
                 return;
             }
-            gLastError = nil;
-            gFails = 0;
+            // 2) 키/설정 오류: 재시도해도 소용없음 → 대기열 비우고 2분 쉼
+            if (code == 400 || code == 401 || code == 403 || code == 404) {
+                gLastError = errMsg ?: [NSString stringWithFormat:@"HTTP %ld", (long)code];
+                for (NSString *k in batch) [gPending removeObjectForKey:k];
+                backoff(120);
+                return;
+            }
+
+            // 3) 정상 응답: 빠진 항목이 있어도 받은 것만 적용
+            id res = txt ? [NSJSONSerialization JSONObjectWithData:[txt dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+            NSUInteger got = 0;
             for (NSUInteger i = 0; i < batch.count; i++) {
                 NSString *orig = batch[i];
-                NSString *tr = res[i];
-                if (![tr isKindOfClass:NSString.class] || !tr.length) tr = orig;
-                gCache[orig] = tr;
-                if (![tr isEqualToString:orig]) [gValues addObject:tr];
-                for (id o in [gPending[orig] allObjects]) GTApply(o, orig, tr);
-                [gPending removeObjectForKey:orig];
+                id v = [res isKindOfClass:NSDictionary.class] ? res[@(i).stringValue] : nil;
+                if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) {
+                    NSString *tr = v;
+                    gCache[orig] = tr;
+                    if (![tr isEqualToString:orig]) [gValues addObject:tr];
+                    for (id o in [gPending[orig] allObjects]) GTApply(o, orig, tr);
+                    [gPending removeObjectForKey:orig];
+                    [gTries removeObjectForKey:orig];
+                    got++;
+                } else {
+                    // 두 번 연속 빠지면 원문 그대로 저장해서 무한 재요청 방지
+                    int n = [gTries[orig] intValue] + 1;
+                    gTries[orig] = @(n);
+                    if (n >= 2) { gCache[orig] = orig; [gPending removeObjectForKey:orig]; }
+                }
             }
             GTPublishSnapshot();
             [gCache writeToFile:GTCachePath() atomically:YES];
-            if (gPending.count) GTSchedule();
+            if (got == 0) {
+                gLastError = errMsg ?: @"응답 형식 오류";
+                backoff(15);
+            } else {
+                gLastError = nil; gFails = 0;
+                if (gPending.count) GTSchedule();
+            }
         });
     }] resume];
 }
@@ -920,6 +948,7 @@ static void GTSeed(void) {
 
 // 어느 스레드에서든 호출됨 (SwiftUI Text 등이 번들 문자열 조회를 거칠 때)
 static NSString *GTBundleTranslate(NSString *text) {
+    gLookups++;
     if (!text.length || text.length > 400 || !GTEnabled()) return text;
     static NSCharacterSet *ascii; static dispatch_once_t once;
     dispatch_once(&once, ^{ ascii = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"]; });
@@ -957,8 +986,9 @@ static NSString *GTBundleTranslate(NSString *text) {
     UIViewController *top = GTTopVC();
     if (!top || [top isKindOfClass:UIAlertController.class]) return;
 
-    NSString *msg = gLastError ? [@"마지막 오류: " stringByAppendingString:gLastError]
-                               : @"API 키는 aistudio.google.com 에서 발급받을 수 있어요.\n(화면을 세 손가락으로 1초 길게 누르면 다시 열려요)";
+    NSString *stat = [NSString stringWithFormat:@"캐시 %lu개 · 대기 %lu개 · 번들 조회 %d회", (unsigned long)gCache.count, (unsigned long)gPending.count, gLookups];
+    NSString *msg = gLastError ? [NSString stringWithFormat:@"마지막 오류: %@\n%@", gLastError, stat]
+                               : [stat stringByAppendingString:@"\n(세 손가락으로 1초 길게 누르면 다시 열려요)"];
     BOOL cellsOn = [PREFS boolForKey:kCells];
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Gemini 번역 설정" message:msg preferredStyle:UIAlertControllerStyleAlert];
 
@@ -1091,6 +1121,7 @@ __attribute__((constructor)) static void GTInit(void) {
     GTPublishSnapshot();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ GTSeed(); });
     gPending = [NSMutableDictionary new];
+    gTries = [NSMutableDictionary new];
     gSent = [NSMutableSet new];
 
     // 키가 없으면 첫 실행 때 설정창 자동으로 띄우기
